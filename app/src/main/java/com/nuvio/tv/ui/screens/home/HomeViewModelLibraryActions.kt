@@ -2,9 +2,12 @@ package com.nuvio.tv.ui.screens.home
 
 import android.util.Log
 import androidx.lifecycle.viewModelScope
+import com.nuvio.tv.core.tracking.LOCAL_LIBRARY_LIST_KEY
 import com.nuvio.tv.core.tracking.TrackingMembershipRemovalConfirmation
 import com.nuvio.tv.core.tracking.mergeTrackingMembershipWithTabs
 import com.nuvio.tv.core.tracking.toggleTrackingMembershipSelection
+import com.nuvio.tv.data.local.NotflixGenPageEvent
+import com.nuvio.tv.data.local.NotflixGenPageEventKind
 import com.nuvio.tv.data.repository.parseContentIds
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.LibrarySourceMode
@@ -112,6 +115,21 @@ fun HomeViewModel.togglePosterLibrary(item: MetaPreview, addonBaseUrl: String?) 
                     posterLibraryMembership = state.posterLibraryMembership + (statusKey to isNowInLibrary)
                 )
             }
+            // GenPage-lite (S6.1/S7.1): record the My List change and
+            // recompose the home so the next render reflects it.
+            genPageEventStore?.let { store ->
+                runCatching {
+                    store.record(
+                        NotflixGenPageEvent(
+                            kind = if (isNowInLibrary) NotflixGenPageEventKind.MY_LIST_ADD.name
+                            else NotflixGenPageEventKind.MY_LIST_REMOVE.name,
+                            key = notflixTitleKey(item.apiType, item.id),
+                            at = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+            scheduleUpdateCatalogRows()
         }
         _uiState.update { state ->
             state.copy(posterLibraryPending = state.posterLibraryPending - statusKey)
@@ -296,6 +314,26 @@ fun HomeViewModel.dismissPosterListPicker() {
 private fun HomeViewModel.closePosterListPickerAfterSave(changes: ListMembershipChanges) {
     val savedInput = activePosterListPickerInput
     val anyListSelected = changes.desiredMembership.values.any { it }
+    // GenPage-lite (S6.1/S7.1): the local list IS My List — record its
+    // change and recompose the home.
+    val localDesired = changes.desiredMembership[LOCAL_LIBRARY_LIST_KEY]
+    if (savedInput != null && localDesired != null) {
+        genPageEventStore?.let { store ->
+            viewModelScope.launch {
+                runCatching {
+                    store.record(
+                        NotflixGenPageEvent(
+                            kind = if (localDesired) NotflixGenPageEventKind.MY_LIST_ADD.name
+                            else NotflixGenPageEventKind.MY_LIST_REMOVE.name,
+                            key = notflixTitleKey(savedInput.itemType, savedInput.itemId),
+                            at = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
+        scheduleUpdateCatalogRows()
+    }
     activePosterListPickerInput = null
     pendingPosterListPickerChanges = null
     _uiState.update { state ->

@@ -11,7 +11,10 @@ import com.nuvio.tv.R
 
 /** Captured beside the official rows; stale generation results never publish removals. */
 internal fun HomeViewModel.notflixSnapshot(
-    captured: NotflixCatalogSnapshot, ordered: List<String>, fullRows: List<CatalogRow>, collections: List<Collection>
+    captured: NotflixCatalogSnapshot, ordered: List<String>, fullRows: List<CatalogRow>, collections: List<Collection>,
+    /** GenPage-lite (S2): when non-null, the whitelisted rows are composed
+     *  from this context. Null (unit tests, kids home) keeps the 3.3 order. */
+    genPageContext: NotflixHomeComposerContext? = null
 ): NotflixCatalogSnapshot {
     configureNotflixCollectionRows()
     val scopedCollections = if (notflixCollectionsProfile == captured.context) collections else emptyList()
@@ -36,13 +39,25 @@ internal fun HomeViewModel.notflixSnapshot(
     // Restyle 3.2: localized genre names for the synthetic rows of genres
     // with no addon catalog (item 5); null in unit tests means no synthesis.
     val genreTitles = NOTFLIX_GENRES.associate { it.tag to localizedContext.getString(it.titleRes) }
+    // GenPage-lite (S8.1): the synthetic pool cap is reduced when composing
+    // exceeds its time budget; a mocked ViewModel reports 0, which means
+    // "unset" and falls back to the default. nanoTime, not the Android
+    // clock — this function also runs in JVM unit tests.
+    val poolCap = genPageSyntheticPoolCap.takeIf { it > 0 } ?: NOTFLIX_SYNTHETIC_POOL_PER_ROW
+    val composeStartNs = System.nanoTime()
     return projectNotflixCatalogs(captured, ordered, fullRows, scopedCollections, disabledHomeCatalogKeys,
         customCatalogTitles, synchronized(catalogStateLock) { placeholderDescriptors.toList() },
         _uiState.value.catalogTypeSuffixEnabled, localizedContext.getString(R.string.type_movie),
         localizedContext.getString(R.string.type_series), notflixCollectionRows.snapshot(),
         kidsHome = isKidsAgeLimit(ageGate.currentLimit()), themeTitles = themeTitles,
-        genreTitles = genreTitles)
+        genreTitles = genreTitles, composerContext = genPageContext, syntheticPoolCap = poolCap)
         .copy(collectionRowsKnown = _uiState.value.notflixPresentationActive && notflixCollectionsProfile == captured.context)
+        .also {
+            val elapsedMs = (System.nanoTime() - composeStartNs) / 1_000_000L
+            if (genPageContext != null && elapsedMs > NotflixComposerWeights.COMPOSE_BUDGET_MS) {
+                genPageSyntheticPoolCap = maxOf(10, poolCap / 2)
+            }
+        }
 }
 
 /** Restyle 3: localized Netflix-style theme titles for the stock catalog
@@ -71,7 +86,14 @@ internal fun projectNotflixCatalogs(
     themeTitles: NotflixThemeTitles? = null,
     /** Restyle 3.2: localized genre names (tag -> title); when non-null, rows are
      *  synthesized for strip genres with no addon catalog. Null (unit tests) disables it. */
-    genreTitles: Map<String, String>? = null
+    genreTitles: Map<String, String>? = null,
+    /** GenPage-lite (S2): when non-null, the whitelisted rows are composed
+     *  (scored + ordered) from this context. Null keeps the 3.3 canonical
+     *  order — unit tests and the kids home compose nothing. */
+    composerContext: NotflixHomeComposerContext? = null,
+    /** GenPage-lite (S8.1): synthetic-row pool cap; reduced when composing
+     *  ever exceeds its time budget. */
+    syntheticPoolCap: Int = NOTFLIX_SYNTHETIC_POOL_PER_ROW
 ): NotflixCatalogSnapshot {
     val filtered = fullRows.associateBy { it.legacyKey() }
     val names = descriptors.associateBy { it.catalogKey }
@@ -129,7 +151,8 @@ internal fun projectNotflixCatalogs(
     // order. Never for the kids home (M66: its own row group only).
     val finalRows = if (genreTitles != null && !kidsHome) {
         insertNotflixSyntheticGenreRows(
-            mergedRows, fullRows, genreTitles, showTypeSuffix, movieLabel, seriesLabel
+            mergedRows, fullRows, genreTitles, showTypeSuffix, movieLabel, seriesLabel,
+            poolPerRow = syntheticPoolCap
         )
     } else mergedRows
     // Restyle 3.3: the home is a strict whitelist — the 5 theme pairs, then
@@ -146,7 +169,19 @@ internal fun projectNotflixCatalogs(
         typeOf = { row -> names[row.loadKey]?.apiType ?: row.catalog?.apiType },
         genreTitles = genreTitles
     )
-    return catalog.copy(rows = whitelistedRows, focusAliases = whitelistAliases)
+    // GenPage-lite (S2): compose the whitelisted rows from the context —
+    // scored order, daily tie-break rotation. The whitelist already decided
+    // WHAT is on the home; the composer only decides the ORDER. A null
+    // context (unit tests) keeps the 3.3 canonical order.
+    val composedRows = if (composerContext != null) {
+        composeNotflixHome(
+            whitelistedRows, composerContext,
+            catalogNameOf = { row -> names[row.loadKey]?.catalogName ?: row.catalog?.catalogName },
+            typeOf = { row -> names[row.loadKey]?.apiType ?: row.catalog?.apiType },
+            genreTitles = genreTitles
+        )
+    } else whitelistedRows
+    return catalog.copy(rows = composedRows, focusAliases = whitelistAliases)
 }
 
 /**
@@ -335,7 +370,7 @@ private const val NOTFLIX_SYNTHETIC_ROW_MIN_ITEMS = 2
 /** Items kept per synthesized row (home rows truncate at 24 anyway). */
 private const val NOTFLIX_SYNTHETIC_ROW_MAX_ITEMS = 24
 /** Items scanned per catalog when matching (bounds the matcher cost). */
-private const val NOTFLIX_SYNTHETIC_POOL_PER_ROW = 30
+internal const val NOTFLIX_SYNTHETIC_POOL_PER_ROW = 30
 
 /** A catalog row whose name names this genre (same rule as the genre browse screen). */
 private fun notflixGenreRowTitleMatches(genre: NotflixGenre, catalogName: String): Boolean =
@@ -373,7 +408,9 @@ internal fun insertNotflixSyntheticGenreRows(
     genreTitles: Map<String, String>,
     showTypeSuffix: Boolean,
     movieLabel: String,
-    seriesLabel: String
+    seriesLabel: String,
+    /** GenPage-lite (S8.1): pool cap, reduced when composing exceeds budget. */
+    poolPerRow: Int = NOTFLIX_SYNTHETIC_POOL_PER_ROW
 ): List<NotflixCatalogRow> {
     // Restyle 3.3: a PENDING row covers its genre too. Only 4 catalogs load
     // eagerly; the rest are lazy placeholders with catalog == null — the
@@ -399,7 +436,7 @@ internal fun insertNotflixSyntheticGenreRows(
     val pool = LinkedHashMap<String, MetaPreview>()
     for (row in fullRows) {
         if (row.apiType.equals("channel", ignoreCase = true)) continue
-        for (item in row.items.take(NOTFLIX_SYNTHETIC_POOL_PER_ROW)) {
+        for (item in row.items.take(poolPerRow)) {
             pool.putIfAbsent(notflixMetaKey(item), item)
         }
     }

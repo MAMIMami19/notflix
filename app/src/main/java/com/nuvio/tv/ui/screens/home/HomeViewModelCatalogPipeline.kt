@@ -780,7 +780,38 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
         if (rows == fullRowsFiltered) rows else fullRowsFiltered
     }
 
-    heroItemOrder = baseHeroItems.map { it.id }
+    // GenPage-lite (S1/S2/S3): build the home context from the cached
+    // progress (the CW pipeline's latest list) and the loaded catalog
+    // items, then pick the hero top item by context. The composer runs
+    // inside notflixSnapshot below; the hero reorder happens here so the
+    // grid layout, the snapshot and the enrichment all see the same order.
+    val genPageContext = buildNotflixHomeContext(
+        profileId = profileManager.activeProfileId.value,
+        progress = latestProgressSnapshot,
+        fullyWatchedSeriesIds = _uiState.value.fullyWatchedSeriesIds,
+        genreByTitleKey = buildNotflixGenreIndex(
+            catalogItems = fullRowsFiltered.flatMap { it.items },
+            cwGenres = _uiState.value.continueWatchingItems.mapNotNull { item ->
+                when (item) {
+                    is ContinueWatchingItem.InProgress -> notflixTitleKey(
+                        item.progress.contentType, item.progress.contentId
+                    ) to item.genres
+                    is ContinueWatchingItem.NextUp -> notflixTitleKey(
+                        item.info.contentType, item.info.contentId
+                    ) to item.genres
+                }
+            }
+        ),
+        today = LocalDate.now(),
+        nowTime = java.time.LocalTime.now(),
+        nowMs = System.currentTimeMillis()
+    )
+    val genPageHeroItems = pickNotflixHeroFirst(
+        baseHeroItems, genPageContext,
+        _uiState.value.watchedMovieIds, _uiState.value.fullyWatchedSeriesIds
+    )
+
+    heroItemOrder = genPageHeroItems.map { it.id }
 
     val (computedHomeRows, nextGridItems) = withContext(Dispatchers.Default) {
         val computedHomeRows = buildList {
@@ -872,8 +903,8 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
         val safeMaxColumns = 8
         val maxDisplaySlots = safeMaxColumns * rowCount
         buildList {
-            if (heroSectionEnabled && baseHeroItems.isNotEmpty()) {
-                add(GridItem.Hero(baseHeroItems))
+            if (heroSectionEnabled && genPageHeroItems.isNotEmpty()) {
+                add(GridItem.Hero(genPageHeroItems))
             }
             computedHomeRows.forEach { homeRow ->
                 when (homeRow) {
@@ -933,7 +964,7 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
                     }
                 }
             }
-        }.let { replaceGridHeroItemsPipeline(it, baseHeroItems) }
+        }.let { replaceGridHeroItemsPipeline(it, genPageHeroItems) }
     } else {
         currentGridItems
     }
@@ -943,15 +974,24 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
 
     // Clear any stale error when content is now available (e.g., hero
     // catalogs loaded after the initial startup race set an error).
-    val hasContent = computedHomeRows.isNotEmpty() || baseHeroItems.isNotEmpty() || displayRows.isNotEmpty()
+    val hasContent = computedHomeRows.isNotEmpty() || genPageHeroItems.isNotEmpty() || displayRows.isNotEmpty()
 
-    val notflixRows = notflixSnapshot(notflixCaptured, orderedKeys, fullRowsFiltered, collectionsSnapshot.values.toList())
-        .copy(heroItems = baseHeroItems)
+    // GenPage-lite (S8.1): compose duration is logged (debug); the pool cap
+    // is halved inside notflixSnapshot when the budget is exceeded.
+    val snapshotStartMs = android.os.SystemClock.elapsedRealtime()
+    val notflixRows = notflixSnapshot(
+        notflixCaptured, orderedKeys, fullRowsFiltered, collectionsSnapshot.values.toList(),
+        genPageContext = genPageContext
+    ).copy(heroItems = genPageHeroItems)
+    val snapshotMs = android.os.SystemClock.elapsedRealtime() - snapshotStartMs
+    if (snapshotMs > NotflixComposerWeights.COMPOSE_BUDGET_MS) {
+        Log.w(HomeViewModel.TAG, "GenPage snapshot+compose took ${snapshotMs}ms for ${notflixRows.rows.size} rows (budget ${NotflixComposerWeights.COMPOSE_BUDGET_MS}ms)")
+    }
     _uiState.update { state ->
         state.copy(
             notflixCatalog = if (generation == catalogLoadGeneration) notflixRows else state.notflixCatalog,
             catalogRows = if (state.catalogRows == displayRows) state.catalogRows else displayRows,
-            heroItems = if (state.heroItems == baseHeroItems) state.heroItems else baseHeroItems,
+            heroItems = if (state.heroItems == genPageHeroItems) state.heroItems else genPageHeroItems,
             gridItems = if (state.gridItems == nextGridItems) state.gridItems else nextGridItems,
             homeRows = if (state.homeRows == computedHomeRows) state.homeRows else computedHomeRows,
             isLoading = false,
@@ -965,10 +1005,10 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
     val shouldUseEnrichedHeroItems = tmdbEnabledForCurrentLayout &&
         (tmdbSettings.useArtwork || tmdbSettings.useBasicInfo || tmdbSettings.useDetails)
 
-    if (shouldUseEnrichedHeroItems && baseHeroItems.isNotEmpty()) {
+    if (shouldUseEnrichedHeroItems && genPageHeroItems.isNotEmpty()) {
         heroEnrichmentJob?.cancel()
         heroEnrichmentJob = viewModelScope.launch {
-            val enrichmentSignature = heroEnrichmentSignaturePipeline(baseHeroItems, tmdbSettings)
+            val enrichmentSignature = heroEnrichmentSignaturePipeline(genPageHeroItems, tmdbSettings)
             if (lastHeroEnrichmentSignature == enrichmentSignature) {
                 val cached = lastHeroEnrichedItems
                 _uiState.update { state ->
@@ -981,7 +1021,7 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
                     )
                 }
             } else {
-                val enrichedItems = enrichHeroItemsPipeline(baseHeroItems, tmdbSettings)
+                val enrichedItems = enrichHeroItemsPipeline(genPageHeroItems, tmdbSettings)
                 lastHeroEnrichmentSignature = enrichmentSignature
                 lastHeroEnrichedItems = enrichedItems
                 _uiState.update { state ->

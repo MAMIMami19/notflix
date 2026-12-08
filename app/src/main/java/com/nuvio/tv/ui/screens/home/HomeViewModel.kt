@@ -31,6 +31,7 @@ import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.ListMembershipChanges
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
+import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.data.repository.MDBListRepository
 import com.nuvio.tv.domain.model.MDBListSettings
 import com.nuvio.tv.domain.model.TmdbSettings
@@ -93,6 +94,10 @@ class HomeViewModel @Inject constructor(
     internal val tvRecommendationManager: TvRecommendationManager,
     internal val serverCatalog: ServerCatalog,
     internal val tasteStore: com.nuvio.tv.data.local.NotflixTasteDataStore,
+    /** GenPage-lite (S7.1): the per-profile event log. Nullable with a
+     *  default so existing test constructions (which build the ViewModel
+     *  by hand) keep compiling; Hilt always injects the real store. */
+    internal val genPageEventStore: com.nuvio.tv.data.local.NotflixGenPageEventStore? = null,
     internal val metaPreviewEnricher: MetaPreviewEnricher = MetaPreviewEnricher(
         tmdbService,
         tmdbMetadataService,
@@ -181,6 +186,21 @@ class HomeViewModel @Inject constructor(
         .distinctUntilChanged()
     internal val _fullCatalogRows = MutableStateFlow<List<CatalogRow>>(emptyList())
     val fullCatalogRows: StateFlow<List<CatalogRow>> = _fullCatalogRows.asStateFlow()
+
+    /**
+     * GenPage-lite (S1.2/S6.1): the latest watch-progress list, as last seen
+     * by the Continue Watching pipeline (the home's live consumer of
+     * [WatchProgressRepository.allProgress]). The composer reads this
+     * cached list — collecting the flow again inside the catalog pipeline
+     * would re-trigger metadata hydration side effects. Updated in
+     * [onGenPageProgressSnapshot].
+     */
+    internal var latestProgressSnapshot: List<WatchProgress> = emptyList()
+    /** Signature of the progress the composer last ran on (S6.1). */
+    internal var lastGenPageProgressSignature: String? = null
+    /** GenPage-lite (S8.1): synthetic-row pool cap, halved when composing
+     *  ever exceeds its time budget (see [notflixSnapshot]). */
+    internal var genPageSyntheticPoolCap: Int = NOTFLIX_SYNTHETIC_POOL_PER_ROW
 
     private val _focusState = MutableStateFlow(HomeScreenFocusState())
     val focusState: StateFlow<HomeScreenFocusState> = _focusState.asStateFlow()

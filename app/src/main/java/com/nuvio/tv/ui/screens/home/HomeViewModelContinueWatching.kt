@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.PlayerSessionTracker
+import com.nuvio.tv.data.local.NotflixGenPageEvent
+import com.nuvio.tv.data.local.NotflixGenPageEventKind
 import com.nuvio.tv.data.local.hiddenTitleKey
 import com.nuvio.tv.core.util.isEpisodeReleaseAired
 import com.nuvio.tv.core.util.parseEpisodeReleaseInstant
@@ -1230,11 +1232,78 @@ internal fun HomeViewModel.loadContinueWatchingPipeline() {
                 )
                 debug.markPhase("completed")
                 debug.logSummary()
+                // GenPage-lite (S6.1/S7.1): cache the fresh progress for the
+                // composer, record this cycle's events, and recompose the
+                // home if the history moved (a play ended, something was
+                // completed) — the NEXT home reflects it.
+                onGenPageProgressSnapshot(items)
             } catch (cancelled: CancellationException) {
                 debug.logSummary(cancelled = true)
                 throw cancelled
             }
         }
+    }
+}
+
+/**
+ * GenPage-lite (S6.1/S7.1): called at the end of every Continue Watching
+ * cycle with the fresh progress list.
+ *
+ * - Caches the list for the composer ([HomeViewModel.latestProgressSnapshot]).
+ * - Records GenPage events for this cycle's transitions: a first-seen title
+ *   is a PLAY_START, a fraction crossing the completion threshold is a
+ *   COMPLETED, any other material change is a PLAY_END (a viewing session
+ *   ended with a new state). The pipeline is debounced and held while the
+ *   player is open, so this runs once per return to Home, not on every
+ *   progress tick.
+ * - When the progress signature changed (a play ended, something was
+ *   completed), the catalog rows are re-requested so the next home compose
+ *   reflects the new history. No loop: a catalog update never emits
+ *   progress, so it never re-triggers this.
+ */
+internal fun HomeViewModel.onGenPageProgressSnapshot(items: List<WatchProgress>) {
+    val previous = latestProgressSnapshot.associateBy { notflixTitleKey(it.contentType, it.contentId) }
+    val nowMs = System.currentTimeMillis()
+    genPageEventStore?.let { store ->
+        viewModelScope.launch {
+            for (item in items) {
+                val key = notflixTitleKey(item.contentType, item.contentId)
+                val prev = previous[key]
+                runCatching {
+                    when {
+                        prev == null -> store.record(
+                            NotflixGenPageEvent(
+                                kind = NotflixGenPageEventKind.PLAY_START.name, key = key, at = nowMs
+                            )
+                        )
+                        item.isCompleted() && !prev.isCompleted() -> store.record(
+                            NotflixGenPageEvent(
+                                kind = NotflixGenPageEventKind.COMPLETED.name, key = key, at = nowMs,
+                                fraction = item.progressPercentage, durationMs = item.duration
+                            )
+                        )
+                        item.progressPercentage - prev.progressPercentage >= 0.02f -> store.record(
+                            NotflixGenPageEvent(
+                                kind = NotflixGenPageEventKind.PLAY_END.name, key = key, at = nowMs,
+                                fraction = item.progressPercentage, durationMs = item.duration
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+    val signature = buildString {
+        append(items.size)
+        append('|')
+        append(items.maxOfOrNull { it.lastWatched } ?: 0L)
+        append('|')
+        append(items.count { it.isCompleted() })
+    }
+    latestProgressSnapshot = items
+    if (signature != lastGenPageProgressSignature) {
+        lastGenPageProgressSignature = signature
+        scheduleUpdateCatalogRows()
     }
 }
 

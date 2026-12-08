@@ -148,8 +148,10 @@ android {
         minSdk = 24
         targetSdk = 36
         // Above upstream's 1076 so the restyle line stays ahead of the base it forked from.
-        versionCode = 1082
-        versionName = "1.0.0-beta.4.1-restyle3.3"
+        // GenPage-lite (2026-12-08): next code above 3.3's 1082; its own build,
+        // separate from queued 3.4 (profile editor + avatars).
+        versionCode = 1083
+        versionName = "1.0.0-beta.4.1-genpage-lite"
 
         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
         buildConfigField("String", "TRAILER_API_URL", "\"${localProperties.getProperty("TRAILER_API_URL", "")}\"")

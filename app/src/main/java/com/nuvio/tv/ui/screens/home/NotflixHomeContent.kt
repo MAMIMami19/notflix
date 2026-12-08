@@ -182,8 +182,25 @@ internal fun notflixRows(state: HomeUiState, keepPendingCw: Boolean, cwTitle: St
         myListRow?.let(::add)
         addAll(catalogRows)
     }
+    // GenPage-lite (S2.5/R2/R6): a title appears at most once on the page.
+    // Continue Watching wins (it renders first), then rows in composed
+    // order; the hero item is removed from the first catalog row's visible
+    // items. Within a catalog row, Arabic titles sort first on the tie
+    // (R6) — personal rows (My List keeps newest-first) and airing keep
+    // their own order. Keys are normalized (tv/anime -> series), so a
+    // "series" CW entry matches a "tv" catalog item.
+    val cwKeys = state.continueWatchingItems.mapTo(mutableSetOf()) { item ->
+        when (item) {
+            is ContinueWatchingItem.InProgress -> notflixTitleKey(item.progress.contentType, item.progress.contentId)
+            is ContinueWatchingItem.NextUp -> notflixTitleKey(item.info.contentType, item.info.contentId)
+        }
+    }
+    val heroKey = state.notflixCatalog.heroItems.firstOrNull()
+        ?.let { notflixTitleKey(it.apiType, it.id) }
+    val seenTitleKeys = cwKeys.toMutableSet()
+    var firstCatalogRowDone = false
     ordered.forEach { row ->
-        val tiles = if (row.collection != null) row.collection.folders.map { folder ->
+        val rawTiles = if (row.collection != null) row.collection.folders.map { folder ->
             NotflixTile(folder.id, "folder:${row.collection.id}:${folder.id}", folder.title,
                 folder.coverImageUrl, folder.heroBackdropUrl, folder = row.collection.id to folder.id,
                 coverEmoji = folder.coverEmoji, tileShape = folder.tileShape, hideTitle = folder.hideTitle)
@@ -209,6 +226,30 @@ internal fun notflixRows(state: HomeUiState, keepPendingCw: Boolean, cwTitle: St
                     newEpisodeBadge = newEpisodeBadge)
             }
         }.orEmpty()
+        // GenPage-lite (S2.5/R2/R6): page dedupe + Arabic-first, catalog
+        // rows only. Folder/collection rows pass through untouched.
+        val isCatalogRow = row.catalog != null && row.collection == null && row.folderTarget == null
+        val tiles = if (!isCatalogRow) rawTiles else {
+            val isFirstCatalogRow = row.key != NOTFLIX_MY_LIST_KEY && !firstCatalogRowDone
+            if (row.key != NOTFLIX_MY_LIST_KEY) firstCatalogRowDone = true
+            val kept = rawTiles.filter { tile ->
+                val meta = tile.meta ?: return@filter true
+                val key = notflixTitleKey(meta.apiType, meta.id)
+                if (key in seenTitleKeys) return@filter false
+                if (isFirstCatalogRow && key == heroKey) return@filter false
+                true
+            }
+            kept.forEach { tile ->
+                tile.meta?.let { seenTitleKeys += notflixTitleKey(it.apiType, it.id) }
+            }
+            // R6: Arabic-first within a catalog row (My List keeps newest-first).
+            if (row.key == NOTFLIX_MY_LIST_KEY) kept
+            else kept.sortedWith(compareByDescending<NotflixTile> { it.meta?.let(::notflixIsArabic) == true })
+        }
+        // A READY row that lost every tile to dedupe does not render.
+        if (isCatalogRow && row.phase == NotflixRowPhase.READY && rawTiles.isNotEmpty() && tiles.isEmpty()) {
+            return@forEach
+        }
         val folderAction = row.folderTarget?.let { target ->
             NotflixTile("see-all", "folder:${target.first}:${target.second}", seeAll, null, folder = target,
                 collage = tiles.mapNotNull { it.poster }.take(3))

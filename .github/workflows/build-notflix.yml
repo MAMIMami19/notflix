@@ -1,12 +1,13 @@
-name: Build Notflix Restyle 3.3
+name: Build Notflix GenPage-lite
 
-# Notflix restyle 3.3 (1.0.0-beta.4.1-restyle3.3, vc 1082, com.notflix.tv.custom):
-# the home is a strict whitelist in the agreed order (hero, Continue
-# watching, genre tiles, My List, the 5 theme pairs, the 21 genre rows in
-# tiles order, airing last when non-empty) — unlisted addon rows (M3U,
-# English HD, Récemment regardés, Calendrier) leave the home; duplicate
-# (genre, type) rows merge; a pending row covers its genre (no synthetic
-# twin); «لأنك شاهدت» never renders.
+# Notflix GenPage-lite (1.0.0-beta.4.1-genpage-lite, vc 1083, com.notflix.tv.custom):
+# GenPage (Netflix, arXiv:2606.31031) as an on-device home composer: the
+# whitelisted home rows are scored + ordered from the profile's watch
+# history (genre affinity, completed/abandoned/binge scores), time of day
+# and Arabic-first, with a deterministic daily tie-break; the hero top
+# pick follows the same context; no title twice on the page. Because row
+# stays OFF (his order). Label is exactly NITFLIX. Own build, separate
+# from queued 3.4 (profile editor + avatars).
 # Notflix restyle 3.2 (1.0.0-beta.4.1-restyle3.2, vc 1081, com.notflix.tv.custom):
 # Live TV row removed from home; row type labels in app locale (retry of the
 # 3.1 fix — the 3.1 fix was in the wrong place); catalog names in app locale
@@ -101,14 +102,14 @@ jobs:
           # are invisible to the in-app updater (unauthenticated API calls
           # never see them, and the tag is not a valid version anyway).
           # Delete the draft after the APKs are verified/downloaded.
-          TAG="notflix-restyle3.3-draft-${{ github.run_number }}"
+          TAG="notflix-genpage-lite-draft-${{ github.run_number }}"
           gh release create "$TAG" \
             --draft \
-            --title "Notflix Restyle 3.3 draft (CI run ${{ github.run_number }})" \
-            --notes "CI-built Notflix Restyle 3.3 release APKs (1.0.0-beta.4.1-restyle3.3, vc 1082, com.notflix.tv.custom): strict home whitelist in the agreed order, unlisted addon rows removed from home, (genre, type) dedupe, pending-row genre coverage, airing last, «لأنك شاهدت» removed. Side-by-side with upstream Notflix. Draft only — do not publish without review." \
+            --title "Notflix GenPage-lite draft (CI run ${{ github.run_number }})" \
+            --notes "CI-built Notflix GenPage-lite release APKs (1.0.0-beta.4.1-genpage-lite, vc 1083, com.notflix.tv.custom): on-device home composer (genre affinity ordering, hero top pick, page dedupe, Arabic-first, daily rotation), Because row OFF, label NITFLIX. Side-by-side with upstream Notflix. Draft only — do not publish without review." \
             app/build/outputs/apk/full/release/*.apk
 
-      - name: Run restyle unit tests (3.2 + 3.3)
+      - name: Run restyle unit tests (3.2 + 3.3 + GenPage-lite)
         run: |
           # After the release step, so a test failure never blocks the APK.
           # The upstream home suite is red at HEAD for pre-existing restyle
@@ -117,4 +118,5 @@ jobs:
           ./gradlew :app:testFullDebugUnitTest \
             --tests "com.nuvio.tv.ui.screens.home.NotflixRestyle32Test" \
             --tests "com.nuvio.tv.ui.screens.home.NotflixRestyle33Test" \
+            --tests "com.nuvio.tv.ui.screens.home.NotflixGenPageLiteTest" \
             --max-workers=2 --console=plain
