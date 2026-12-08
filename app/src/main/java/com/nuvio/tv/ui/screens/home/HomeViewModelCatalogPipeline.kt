@@ -798,7 +798,7 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
                     ) to item.genres
                     is ContinueWatchingItem.NextUp -> notflixTitleKey(
                         item.info.contentType, item.info.contentId
-                    ) to item.genres
+                    ) to item.info.genres
                 }
             }
         ),

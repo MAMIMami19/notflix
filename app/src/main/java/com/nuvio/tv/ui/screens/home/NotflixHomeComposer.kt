@@ -115,7 +115,7 @@ internal fun notflixIsArabic(item: MetaPreview): Boolean =
 
 private val notflixYearRegex = Regex("""\b(19|20)\d{2}\b""")
 
-internal fun notflixReleaseYear(item: MetaPreview): Int? {
+internal fun notflixGenPageReleaseYear(item: MetaPreview): Int? {
     val raw = item.released ?: item.releaseInfo ?: return null
     return notflixYearRegex.find(raw)?.value?.toIntOrNull()
 }
@@ -332,7 +332,7 @@ internal fun composeNotflixHome(
         if (items.isNotEmpty()) {
             val currentYear = context.today.year
             val recent = items.count { item ->
-                (notflixReleaseYear(item) ?: 0) >= currentYear - 1
+                (notflixGenPageReleaseYear(item) ?: 0) >= currentYear - 1
             }
             val recentFraction = recent.toDouble() / items.size
             score += when {
